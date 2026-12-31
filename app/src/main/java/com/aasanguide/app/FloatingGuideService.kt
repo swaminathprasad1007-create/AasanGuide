@@ -9,146 +9,344 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 
-class FloatingGuideService : Service() {
+class FloatingGuideService : Service(), TextToSpeech.OnInitListener {
+
+    private val GEMINI_API_KEY = "YAHAN_APNI_GEMINI_API_KEY_DALEIN"
 
     private lateinit var windowManager: WindowManager
-    private lateinit var floatingView: LinearLayout
+    private lateinit var bubbleView: LinearLayout
+    private lateinit var guideCard: LinearLayout
     private lateinit var guideText: TextView
+    private lateinit var redPointer: TextView
+    private lateinit var pointerParams: WindowManager.LayoutParams
+    private var tts: TextToSpeech? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var userGoal: String = ""
+    private var lastSpokenText: String = "Boliye, aapko kya kaam karna hai?"
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        tts = TextToSpeech(this, this)
         startForegroundNotification()
-        setupFloatingBubble()
+        setupOverlays()
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale("hi", "IN")
+            tts?.setSpeechRate(0.85f)
+        }
+    }
+
+    private fun speakHindi(text: String) {
+        lastSpokenText = text
+        guideText.text = text
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "guide_utterance")
     }
 
     private fun startForegroundNotification() {
         val channelId = "aasan_guide_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Aasan Guide Service",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            val channel = NotificationChannel(channelId, "Aasan Guide", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
-
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
                 .setContentTitle("Aasan Guide Chalu Hai")
-                .setContentText("Madad ke liye screen ke bubble par tap karein")
+                .setContentText("Madad ke liye bubble par tap karein")
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .build()
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(this)
-                .setContentTitle("Aasan Guide Chalu Hai")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .build()
+            Notification.Builder(this).setContentTitle("Aasan Guide").setSmallIcon(android.R.drawable.ic_dialog_info).build()
         }
         startForeground(1, notification)
     }
 
-    private fun setupFloatingBubble() {
+    private fun setupOverlays() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-
-        floatingView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 22, 28, 22)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A73E8"))
-                cornerRadius = 50f
-                setStroke(4, Color.WHITE)
-            }
-        }
-
-        val bubbleTitle = TextView(this).apply {
-            text = "Aasan Guide"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-        }
-
-        guideText = TextView(this).apply {
-            text = "Madad ke liye yahan tap karein"
-            setTextColor(Color.YELLOW)
-            textSize = 12f
-            visibility = View.GONE
-        }
-
-        floatingView.addView(bubbleTitle)
-        floatingView.addView(guideText)
-
-        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val params = WindowManager.LayoutParams(
+        redPointer = TextView(this).apply {
+            text = "🔴 Yahan Tap Karein 👆"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(24, 14, 24, 14)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D50000"))
+                cornerRadius = 40f
+                setStroke(4, Color.YELLOW)
+            }
+        }
+        pointerParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            layoutType,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 100
+            y = 500
+        }
+        windowManager.addView(redPointer, pointerParams)
+
+        bubbleView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(26, 20, 26, 20)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#0D47A1"), Color.parseColor("#1976D2"))
+            ).apply {
+                cornerRadius = 44f
+                setStroke(4, Color.WHITE)
+            }
+        }
+
+        val header = TextView(this).apply {
+            text = "🔵 Aasan Guide (Tap Karein)"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+        }
+
+        guideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 16, 0, 0)
+        }
+
+        guideText = TextView(this).apply {
+            text = "Boliye, aapko kya kaam karna hai?"
+            setTextColor(Color.parseColor("#FFF59D"))
+            textSize = 15f
+            setPadding(0, 0, 0, 16)
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val micBtn = Button(this).apply {
+            text = "🎤 Bolein"
+            textSize = 13f
+            setBackgroundColor(Color.parseColor("#FF6D00"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { startListening() }
+        }
+
+        val nextBtn = Button(this).apply {
+            text = "➡️ Agla Step"
+            textSize = 13f
+            setBackgroundColor(Color.parseColor("#2E7D32"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { analyzeCurrentScreen() }
+        }
+
+        val repeatBtn = Button(this).apply {
+            text = "🔊 Dobara"
+            textSize = 13f
+            setBackgroundColor(Color.parseColor("#455A64"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { speakHindi(lastSpokenText) }
+        }
+
+        btnRow.addView(micBtn)
+        btnRow.addView(nextBtn)
+        btnRow.addView(repeatBtn)
+
+        guideCard.addView(guideText)
+        guideCard.addView(btnRow)
+        bubbleView.addView(header)
+        bubbleView.addView(guideCard)
+                val bubbleParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 300
+            x = 30
+            y = 180
         }
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
 
-        floatingView.setOnTouchListener { _, event ->
+        bubbleView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
+                    initX = bubbleParams.x
+                    initY = bubbleParams.y
+                    touchX = event.rawX
+                    touchY = event.rawY
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(floatingView, params)
+                    bubbleParams.x = initX + (event.rawX - touchX).toInt()
+                    bubbleParams.y = initY + (event.rawY - touchY).toInt()
+                    windowManager.updateViewLayout(bubbleView, bubbleParams)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val diffX = Math.abs(event.rawX - initialTouchX)
-                    val diffY = Math.abs(event.rawY - initialTouchY)
-                    if (diffX < 10 && diffY < 10) {
-                        guideText.visibility =
-                            if (guideText.visibility == View.GONE) View.VISIBLE else View.GONE
-                        guideText.text = "Main aapki screen dekhne ke liye taiyar hoon!"
+                    if (Math.abs(event.rawX - touchX) < 12 && Math.abs(event.rawY - touchY) < 12) {
+                        if (guideCard.visibility == View.GONE) {
+                            guideCard.visibility = View.VISIBLE
+                            speakHindi("Boliye, aapko kya kaam karna hai?")
+                        } else {
+                            guideCard.visibility = View.GONE
+                            redPointer.visibility = View.GONE
+                        }
                     }
                     true
                 }
                 else -> false
             }
         }
+        windowManager.addView(bubbleView, bubbleParams)
+    }
 
-        windowManager.addView(floatingView, params)
+    private fun startListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            speakHindi("Aapke phone mein voice search chalu nahi hai")
+            return
+        }
+        speechRecognizer?.destroy()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+        }
+        guideText.text = "🎤 Sun raha hoon... boliye"
+        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                speakHindi("Awaaz samajh nahi aayi, kripya dobara bolein")
+            }
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                if (spoken.isNotEmpty()) {
+                    userGoal = spoken
+                    guideText.text = "Aapne kaha: $spoken\nScreen dekh raha hoon..."
+                    analyzeCurrentScreen()
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun analyzeCurrentScreen() {
+        val reader = ScreenReaderService.instance
+        if (reader == null) {
+            speakHindi("Kripya pehle Aasan Guide ki Accessibility setting ON karein")
+            return
+        }
+        if (ScreenReaderService.isSensitiveScreen) {
+            redPointer.visibility = View.GONE
+            speakHindi("Suraksha ke liye bank ya password screen par guide ruk gaya hai")
+            return
+        }
+        val items = reader.getScreenElements()
+        if (items.isEmpty()) {
+            speakHindi("Is screen par koi button nahi dikh raha, thoda neeche khiskayein")
+            return
+        }
+        val screenSummary = items.take(40).mapIndexed { idx, it ->
+            "[$idx] '${it.text}' at (${it.bounds.centerX()},${it.bounds.centerY()})"
+        }.joinToString("\n")
+
+        Thread {
+            try {
+                val goal = if (userGoal.isEmpty()) "Is screen par agla sahi kadam batayein" else userGoal
+                val prompt = "Tum ek aasan Hindi mobile guide ho jo kam padhe-likhe logon ko screen dekh kar madad karta hai. User ka kaam: \"$goal\". Screen par dikhne wale buttons:\n$screenSummary\nSirf JSON mein jawab do: {\"index\": button_number_ya_-1, \"hindi_guide\": \"chhota aasan Hindi nirdesh\"}"
+
+                val host = "generativelanguage" + ".googleapis.com"
+                val apiUrl = "https://$host/v1beta/models/gemini-2.5-flash:generateContent?key=$GEMINI_API_KEY"
+                val conn = URL(apiUrl).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+
+                val body = JSONObject().put("contents", JSONArray().put(
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                ))
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+
+                val responseStr = conn.inputStream.bufferedReader().readText()
+                val rawText = JSONObject(responseStr)
+                    .getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+                    .getString("text")
+                    .replace("```json", "").replace("```", "").trim()
+
+                val resultJson = JSONObject(rawText)
+                val targetIndex = resultJson.optInt("index", -1)
+                val hindiMsg = resultJson.optString("hindi_guide", "Neeche diye button par tap karein")
+
+                mainHandler.post {
+                    speakHindi(hindiMsg)
+                    if (targetIndex in items.indices) {
+                        val b = items[targetIndex].bounds
+                        pointerParams.x = (b.centerX() - 120).coerceAtLeast(10)
+                        pointerParams.y = (b.top - 70).coerceAtLeast(50)
+                        redPointer.visibility = View.VISIBLE
+                        windowManager.updateViewLayout(redPointer, pointerParams)
+                    } else {
+                        redPointer.visibility = View.GONE
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    speakHindi("Internet ya API key check karein, phir dobara try karein")
+                }
+            }
+        }.start()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::floatingView.isInitialized) {
-            windowManager.removeView(floatingView)
-        }
+        tts?.shutdown()
+        speechRecognizer?.destroy()
+        if (::bubbleView.isInitialized) windowManager.removeView(bubbleView)
+        if (::redPointer.isInitialized) windowManager.removeView(redPointer)
     }
 }
