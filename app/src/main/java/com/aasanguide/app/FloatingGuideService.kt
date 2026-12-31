@@ -33,7 +33,7 @@ import java.util.Locale
 
 class FloatingGuideService : Service(), TextToSpeech.OnInitListener {
 
-    private val GEMINI_API_KEY = "YAHAN_APNI_GEMINI_API_KEY_DALEIN"
+    private val GEMINI_API_KEY = "AQ.Ab8RN6IZL23gRkVUoEfI-kHUty26NZRR3pfwB_7o78poOFL83A"
 
     private lateinit var windowManager: WindowManager
     private lateinit var bubbleView: LinearLayout
