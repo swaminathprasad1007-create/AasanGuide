@@ -10,6 +10,7 @@ class ScreenReaderService : AccessibilityService() {
     companion object {
         var instance: ScreenReaderService? = null
         var isSensitiveScreen: Boolean = false
+        var onScreenChanged: (() -> Unit)? = null
     }
 
     override fun onServiceConnected() {
@@ -22,6 +23,10 @@ class ScreenReaderService : AccessibilityService() {
         isSensitiveScreen = pkg.contains("bank") || pkg.contains("upi") ||
                 pkg.contains("paytm") || pkg.contains("phonepe") ||
                 pkg.contains("gpay") || pkg.contains("paisa")
+
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            onScreenChanged?.invoke()
+        }
     }
 
     override fun onInterrupt() {}
